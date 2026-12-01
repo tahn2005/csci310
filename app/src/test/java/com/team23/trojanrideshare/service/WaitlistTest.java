@@ -215,6 +215,42 @@ public class WaitlistTest extends ServiceTestBase {
         assertEquals(0, afterLeave.waitlistCount());
     }
 
+    /**
+     * If a moved-up student is rejected, the seat is open again but nothing moves the line.
+     * The next waitlisted student can then request the open seat themselves, which takes them
+     * off the line. While the ride is Full they can't skip the line that way.
+     */
+    @Test
+    public void waitlistedStudentCanRequestASeatThatIsAlreadyOpen() {
+        Ride r = ride(2, "bob");
+        join("carol", r).get();
+        join("dave", r).get();
+        as("dave");
+        Results<JoinRequest> early = new Results<>();
+        joins.sendRequest(r.getRideId(), "", early);
+        assertEquals(JoinRequestService.ALREADY_WAITLISTED, early.err().getMessage());
+
+        as("bob");
+        Results<JoinRequestService.LeaveOutcome> left = new Results<>();
+        joins.leaveRide(r.getRideId(), left);
+        left.get();
+        as("alice");
+        Results<Ride> rejected = new Results<>();
+        joins.reject(db.requests.get(fresh(r).pendingRequestIdOf("carol")), rejected);
+        rejected.get();
+
+        Ride open = fresh(r);
+        assertEquals(Arrays.asList("dave"), open.waitlistIds());
+        as("dave");
+        assertNull(joins.checkEligibility(open));
+        Results<JoinRequest> sent = new Results<>();
+        joins.sendRequest(r.getRideId(), "Seat still free?", sent);
+        sent.get();
+        Ride after = fresh(r);
+        assertTrue(after.hasPendingRequestFrom("dave"));
+        assertEquals(0, after.waitlistCount());
+    }
+
     @Test
     public void cancellingRideClearsWaitlist() {
         Ride r = ride(2, "bob");

@@ -213,9 +213,19 @@ public class RideDetailFragment extends BaseFragment {
             b.leaveWaitlist.setVisibility(View.VISIBLE);
             b.leaveWaitlist.setOnClickListener(v -> confirm("Leave the waitlist?",
                     "You'll lose your place in line.", "Leave Waitlist", vm::leaveWaitlist));
-            reason = "You're #" + r.waitlistPosition(me) + " of " + r.waitlistCount()
-                    + " on the waitlist. If a seat opens and you're first in line, you'll get a "
-                    + "pending request the organizer can accept.";
+            if (vm.joinBlock(r) == null) {
+                // A seat is open (for example, a student moved up earlier was rejected): the
+                // student can ask for it now instead of waiting to be moved up.
+                b.requestJoin.setVisibility(View.VISIBLE);
+                b.requestJoin.setEnabled(true);
+                b.requestJoin.setOnClickListener(v -> askToJoin());
+                reason = "A seat is open now. Request to join to ask the organizer for it. "
+                        + "Sending a request takes you off the waitlist.";
+            } else {
+                reason = "You're #" + r.waitlistPosition(me) + " of " + r.waitlistCount()
+                        + " on the waitlist. If a seat opens and you're first in line, you'll get a "
+                        + "pending request the organizer can accept.";
+            }
         }
         if (pendingMine) {
             b.cancelRequest.setVisibility(View.VISIBLE);
@@ -284,7 +294,9 @@ public class RideDetailFragment extends BaseFragment {
             RideMember next = vm.successorIfLeaving(r);
             msg = next == null
                     ? "You're the only rider, so leaving will cancel this ride."
-                    : next.getDisplayName() + " (the most recently accepted rider) will become the organizer.";
+                    : next.getDisplayName() + " (the most recently accepted rider) will become the organizer."
+                    + (r.waitlistCount() > 0
+                    ? " Your seat will go to the first student on the waitlist as a pending request." : "");
         } else {
             msg = r.waitlistCount() > 0
                     ? "Your seat will go to the first student on the waitlist as a pending request."

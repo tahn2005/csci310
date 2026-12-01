@@ -1,4 +1,4 @@
-# TrojanRideshare — Team 23 (CSCI 310, Project 2.4)
+# TrojanRideshare — Team 23 (CSCI 310, Project 2.5)
 
 Android app (Java) that lets USC students post shared rides, search for rides near where
 they start and where they are going, request to join, manage riders, split the final cost,
@@ -29,21 +29,40 @@ design and why. The Project 2.4 testing document describes every test case; see
 | `domain`, `domain.util` | Domain Model & Utilities |
 | `firestore.rules` | Cloud Firestore Security Rules |
 
-## Ride waitlist
+## Improvements since Project 2.4
 
-When a ride is Full, students who could otherwise request to join see **Join Waitlist** on
-Ride Details. The line is first come, first served and is stored on the ride document
-(`waitlist`, `waitlistIds`; written only while someone is on it).
+Project 2.5 (sprint) work, newest last. Each item says what changed and how to see it in the app.
+
+### Ride waitlist
+
+Before, a Full ride only showed a disabled **Request to Join** button. Now students who could
+otherwise request to join see **Join Waitlist** on Ride Details. The line is first come,
+first served and is stored on the ride document (`waitlist`, `waitlistIds`; written only
+while someone is on it).
 
 - When a seat opens (a rider leaves, or the organizer raises the maximum), the student at the
   front of the line is moved into a **pending join request** in the same transaction, one
   student per seat that change opened. The organizer accepts or rejects it as usual (FR-3.8).
+- If a seat is open while students are still waiting (for example, the organizer rejected the
+  student who was moved up), a waitlisted student sees **Request to Join** and can ask for the
+  seat directly; sending the request takes them off the waitlist.
 - Students can leave the waitlist at any time. Cancelling or completing a ride clears it.
 - The organizer sees the line in order; everyone else sees how many are waiting and their own
-  place. Waitlisted rides appear under **My Rides → Requests**.
-- Security Rules: a student may add or remove only themself (and joining requires the ride to be
-  Full and active). A leaving rider may move only the front of the line up, and only into
-  `pendingRequests`, with a matching join request.
+  place. Waitlisted rides appear under **My Rides → My Requests**, tagged with the place in line.
+- Security Rules: a student may add or remove only their own entry (joining requires the ride to
+  be Full, active and upcoming), and the rest of the line can't be reordered or edited. A
+  leaving rider may move only the front of the line up, into `pendingRequests`, together with
+  that student's join request. The organizer may only move the front up or clear the line when
+  the ride is cancelled or completed.
+
+**Try it:** with three accounts, A posts a ride for 2 riders and accepts B, so it is Full. C
+opens it from Search (turn off **Available seats only**) and taps **Join Waitlist**. B then
+taps **Leave Ride**: C now has a pending request (message "Moved up from the waitlist.") that A
+can accept on Ride Details or in My Rides.
+
+Known limits: a waitlisted student's name on the line is the name they had when they joined (a
+later nickname change shows once they are accepted and update it again), and the organizer may
+accept another pending request before the moved-up one.
 
 ## Running the app
 
@@ -131,6 +150,21 @@ Reports are written to:
 - Unit tests: `app/build.nosync/reports/tests/testDebugUnitTest/index.html`
 - UI tests: `app/build.nosync/reports/androidTests/connected/debug/index.html`
 - Coverage: `app/build.nosync/reports/coverage/test/debug/index.html`
+
+### Security Rules tests
+
+`rules-tests/` checks `firestore.rules` against the Firebase Local Emulator Suite; every write
+in it mirrors one the app makes. It needs Node.js, Java and the Firebase CLI
+(`npm install -g firebase-tools`):
+
+```
+cd rules-tests
+npm install
+npm test        # starts its own Firestore emulator on port 8181
+```
+
+After changing `firestore.rules`, run these tests and then publish the rules to the shared
+project (Firebase console → Firestore → Rules: paste `firestore.rules` and publish).
 
 ### From Android Studio
 

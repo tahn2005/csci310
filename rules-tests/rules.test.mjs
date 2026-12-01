@@ -410,6 +410,116 @@ describe('waitlist', () => {
     });
     await assertSucceeds(b.commit());
   });
+  // ---- the line's entries must match its ids and keep their order (review fixes)
+  const line3 = () => [wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000), wl('erin', 'Erin', 8000)];
+  test('joining cannot rewrite someone else\'s entry', () =>
+    assertFails(rewrite('dave', fullRide([wl('carol', 'Carol', 6000)]), (r) => {
+      r.waitlist = [wl('dave', 'Dave', 6000), wl('dave', 'Dave', 7000)];
+      r.waitlistIds = ['carol', 'dave'];
+    })));
+  test('joining cannot rename someone already in line', () =>
+    assertFails(rewrite('dave', fullRide([wl('carol', 'Carol', 6000)]), (r) => {
+      r.waitlist = [wl('carol', 'Mallory', 6000), wl('dave', 'Dave', 7000)];
+      r.waitlistIds = ['carol', 'dave'];
+    })));
+  test('joined entry must be for me with only the three fields', () =>
+    assertFails(rewrite('dave', fullRide(), (r) => {
+      r.waitlist = [{ ...wl('dave', 'Dave', 7000), admin: true }];
+      r.waitlistIds = ['dave'];
+    })));
+  test('leaving cannot reorder the rest of the line', () =>
+    assertFails(rewrite('erin', fullRide(line3()), (r) => {
+      r.waitlist = [wl('dave', 'Dave', 7000), wl('carol', 'Carol', 6000)];
+      r.waitlistIds = ['dave', 'carol'];
+    })));
+  test('leaving cannot change someone else\'s entry', () =>
+    assertFails(rewrite('erin', fullRide(line3()), (r) => {
+      r.waitlist = [wl('carol', 'Carol', 6000), wl('carol', 'Carol', 6000)];
+      r.waitlistIds = ['carol', 'dave'];
+    })));
+  test('leaving from the front keeps the rest in order', () =>
+    assertSucceeds(rewrite('carol', fullRide(line3()), removeMe('carol'))));
+  test('cannot join the waitlist of a departed ride', () =>
+    assertFails(rewrite('carol', { ...fullRide(), departureMillis: 1000 }, addMe('carol'))));
+  test('a waitlisted student cannot also add a plain pending request', () =>
+    assertFails(rewrite('carol', fullRide([wl('carol', 'Carol', 6000)]), (r) => {
+      r.pendingRequests = { carol: 'q1' };
+    })));
+  test('a leaving rider must also create the moved-up request', () =>
+    assertFails(rewrite('bob', fullRide([wl('carol', 'Carol', 6000)]), (r) => {
+      r.members = r.members.filter((m) => m.userId !== 'bob');
+      r.memberIds = r.members.map((m) => m.userId);
+      r.capacityStatus = 'OPEN';
+      delete r.waitlist; delete r.waitlistIds;
+      r.pendingRequests = { carol: 'q-made-up' };
+    })));
+
+  // ---- organizer may only move the front up or clear the line on cancel / complete
+  test('organizer cannot add someone to the line', () =>
+    assertFails(rewrite('alice', fullRide(), addMe('carol'))));
+  test('organizer cannot reorder the line', () =>
+    assertFails(rewrite('alice', fullRide(line3()), (r) => {
+      r.waitlist = [r.waitlist[1], r.waitlist[0], r.waitlist[2]];
+      r.waitlistIds = r.waitlist.map((e) => e.userId);
+    })));
+  test('organizer cannot drop someone without cancelling', () =>
+    assertFails(rewrite('alice', fullRide(line3()), removeMe('dave'))));
+  test('organizer cancels and the line is cleared', () =>
+    assertSucceeds(rewrite('alice', fullRide(line3()), (r) => {
+      r.activityStatus = 'CANCELLED'; r.capacityStatus = 'NOT_APPLICABLE';
+      delete r.waitlist; delete r.waitlistIds;
+    })));
+  test('organizer raises seats by two and moves two up', async () => {
+    const before = fullRide(line3());
+    await seed('rides/r1', before);
+    const next = clone(before);
+    next.maxRiders = 4; next.capacityStatus = 'OPEN';
+    next.waitlist = [wl('erin', 'Erin', 8000)]; next.waitlistIds = ['erin'];
+    next.pendingRequests = { carol: 'q8', dave: 'q9' };
+    const f = db('alice');
+    const b = writeBatch(f);
+    b.set(doc(f, 'rides/r1'), next);
+    for (const [uid, id, name] of [['carol', 'q8', 'Carol'], ['dave', 'q9', 'Dave']]) {
+      b.set(doc(f, `joinRequests/${id}`), {
+        rideId: 'r1', requesterId: uid, requesterName: name, organizerId: 'alice',
+        message: 'Moved up from the waitlist.', createdAt: 6000, respondedAt: null, status: 'PENDING',
+      });
+    }
+    await assertSucceeds(b.commit());
+  });
+
+  // ---- a waitlisted student claims a seat that is already open
+  const openWithLine = () => ({ ...ride({ maxRiders: 3 }), waitlist: [wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000)],
+    waitlistIds: ['carol', 'dave'] });
+  async function requestFromLine(uid, before, mutate = () => {}) {
+    await seed('rides/r1', before);
+    const next = clone(before);
+    next.waitlist = next.waitlist.filter((e) => e.userId !== uid);
+    next.waitlistIds = next.waitlist.map((e) => e.userId);
+    if (next.waitlist.length === 0) { delete next.waitlist; delete next.waitlistIds; }
+    next.pendingRequests = { ...next.pendingRequests, [uid]: 'q5' };
+    mutate(next);
+    const f = db(uid);
+    const b = writeBatch(f);
+    b.set(doc(f, 'rides/r1'), next);
+    b.set(doc(f, 'joinRequests/q5'), {
+      rideId: 'r1', requesterId: uid, requesterName: uid, organizerId: 'alice',
+      message: '', createdAt: 9000, respondedAt: null, status: 'PENDING',
+    });
+    return b.commit();
+  }
+  test('waitlisted student requests an open seat and leaves the line', () =>
+    assertSucceeds(requestFromLine('dave', openWithLine())));
+  test('waitlisted student cannot request while the ride is Full', () =>
+    assertFails(requestFromLine('carol', { ...fullRide([wl('carol', 'Carol', 6000)]) })));
+  test('requesting from the line cannot touch anyone else', () =>
+    assertFails(requestFromLine('dave', openWithLine(), (r) => { r.waitlist = []; r.waitlistIds = []; })));
+
+  test('a new ride cannot start with waitlist entries even without ids', () =>
+    assertFails(setDoc(doc(db('alice'), 'rides/r1'), {
+      ...ride({ members: [member('alice', 'Alice', 1000)] }),
+      waitlist: [wl('carol', 'Carol', 6000)],
+    })));
   test('a new ride cannot start with a waitlist', () =>
     assertFails(setDoc(doc(db('alice'), 'rides/r1'), {
       ...ride({ members: [member('alice', 'Alice', 1000)] }),
