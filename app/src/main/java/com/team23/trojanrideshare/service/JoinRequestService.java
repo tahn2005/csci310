@@ -424,12 +424,17 @@ public class JoinRequestService {
      * sees them in line order) and leaves the waitlist. Call after the ride's riders, seats
      * and organizer are final, and after {@link RideTxContext#reassignPending}.
      *
+     * <p>At most {@code seatsFreed} students move up: one per seat this change opened. Seats
+     * that were already open have been offered before (students moved up earlier may still be
+     * pending), and the Security Rules let a leaving rider move only one student up.
+     *
      * @return the names of the students moved up, in order
      */
-    static List<String> promoteFromWaitlist(Ride r, RideTxContext ctx, LocalDateTime now) {
+    static List<String> promoteFromWaitlist(Ride r, RideTxContext ctx, LocalDateTime now,
+                                            int seatsFreed) {
         List<String> promoted = new ArrayList<>();
         if (!r.isActive() || r.hasDeparted(now)) return promoted;
-        int seats = r.seatsLeft();
+        int seats = Math.min(seatsFreed, r.seatsLeft());
         while (seats > 0 && !r.getWaitlist().isEmpty()) {
             WaitlistEntry e = r.getWaitlist().remove(0);
             JoinRequest q = new JoinRequest();
@@ -487,7 +492,7 @@ public class JoinRequestService {
                 outcome = new LeaveOutcome(false, null);
             }
             // The freed seat goes to the front of the waitlist (as a pending request).
-            promoteFromWaitlist(r, ctx, clock.now());
+            promoteFromWaitlist(r, ctx, clock.now(), 1);
             r.updateCapacity();
             ctx.putRide(r);
             return outcome;

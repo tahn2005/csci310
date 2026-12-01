@@ -36,8 +36,8 @@ Ride Details. The line is first come, first served and is stored on the ride doc
 (`waitlist`, `waitlistIds`; written only while someone is on it).
 
 - When a seat opens (a rider leaves, or the organizer raises the maximum), the student at the
-  front of the line is moved into a **pending join request** in the same transaction. The
-  organizer accepts or rejects it as usual (FR-3.8).
+  front of the line is moved into a **pending join request** in the same transaction, one
+  student per seat that change opened. The organizer accepts or rejects it as usual (FR-3.8).
 - Students can leave the waitlist at any time. Cancelling or completing a ride clears it.
 - The organizer sees the line in order; everyone else sees how many are waiting and their own
   place. Waitlisted rides appear under **My Rides → Requests**.
@@ -144,6 +144,6 @@ only that one. Start the emulator before running the black-box tests.
 |---|---|---|
 | Accounts & profiles | `service/AccountServiceTest` | `ui/auth/SignUpAndLoginTest`, `ui/profile/ProfileAndSharingTest` |
 | Ride creation & management | `service/RideServiceTest` | `ui/ride/CreateRideFormTest`, `ui/ride/RideManagementTest` |
-| Ride search & requests to join | `service/RideSearchEngineTest`, `service/JoinRequestServiceTest`, `service/WaitlistTest` | `ui/search/RideSearchTest`, `ui/myrides/JoinRequestFlowTest` |
+| Ride search & requests to join | `service/RideSearchEngineTest`, `service/JoinRequestServiceTest`, `service/WaitlistTest` | `ui/search/RideSearchTest`, `ui/myrides/JoinRequestFlowTest`, `ui/ride/WaitlistFlowTest` |
 | Cost splitting | `service/CostSplitServiceTest` | `ui/cost/CostSharingTest` |
 | Ride history & monthly summary | `service/RideHistoryServiceTest` | `ui/history/RideHistoryUiTest` |

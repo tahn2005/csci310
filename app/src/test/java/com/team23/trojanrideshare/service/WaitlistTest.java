@@ -178,6 +178,43 @@ public class WaitlistTest extends ServiceTestBase {
         assertEquals(Arrays.asList("dave"), after.waitlistIds());
     }
 
+    /**
+     * Only seats a change actually opens are offered. After raising the maximum moved carol
+     * up, editing just the note must not move dave up for the seat carol is pending on, and a
+     * rider leaving moves up exactly one student (the Security Rules allow no more).
+     */
+    @Test
+    public void onlyNewlyOpenedSeatsMoveStudentsUp() {
+        Ride r = ride(2, "bob");
+        join("carol", r).get();
+        join("dave", r).get();
+
+        as("alice");
+        Ride raise = fresh(r);
+        raise.setMaxRiders(3);
+        Results<Ride> raised = new Results<>();
+        rideService.editRide(r.getRideId(), raise, ActivityStatus.ON_TIME, raised);
+        raised.get();
+        assertTrue(fresh(r).hasPendingRequestFrom("carol"));
+
+        Ride noteOnly = fresh(r);
+        noteOnly.setNote("Meet at the Tommy Trojan statue.");
+        Results<Ride> edited = new Results<>();
+        rideService.editRide(r.getRideId(), noteOnly, ActivityStatus.ON_TIME, edited);
+        edited.get();
+        Ride afterEdit = fresh(r);
+        assertFalse(afterEdit.hasPendingRequestFrom("dave"));
+        assertEquals(Arrays.asList("dave"), afterEdit.waitlistIds());
+
+        as("bob");
+        Results<JoinRequestService.LeaveOutcome> left = new Results<>();
+        joins.leaveRide(r.getRideId(), left);
+        left.get();
+        Ride afterLeave = fresh(r);
+        assertTrue(afterLeave.hasPendingRequestFrom("dave"));
+        assertEquals(0, afterLeave.waitlistCount());
+    }
+
     @Test
     public void cancellingRideClearsWaitlist() {
         Ride r = ride(2, "bob");

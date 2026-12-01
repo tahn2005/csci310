@@ -339,8 +339,10 @@ describe('waitlist', () => {
     assertFails(rewrite('dave', fullRide([wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000)]), removeMe('carol'))));
 
   /** Bob leaves; carol (front of line) moves into pendingRequests with request q9, in one batch. */
-  async function leaveAndMoveUp(uid, mutateRide, mutateRequest = () => {}) {
-    const before = fullRide([wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000)]);
+  async function leaveAndMoveUp(uid, mutateRide, mutateRequest = () => {},
+                               line = [wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000)], pending = {}) {
+    const before = fullRide(line);
+    before.pendingRequests = pending;
     await seed('rides/r1', before);
     const next = clone(before);
     next.members = next.members.filter((m) => m.userId !== 'bob');
@@ -355,14 +357,21 @@ describe('waitlist', () => {
       message: 'Moved up from the waitlist.', createdAt: 6000, respondedAt: null, status: 'PENDING',
     };
     mutateRequest(q);
-    const b = writeBatch(db(uid));
-    b.set(doc(db(uid), 'rides/r1'), next);
-    b.set(doc(db(uid), 'joinRequests/q9'), q);
+    const f = db(uid);
+    const b = writeBatch(f);
+    b.set(doc(f, 'rides/r1'), next);
+    b.set(doc(f, 'joinRequests/q9'), q);
     return b.commit();
   }
 
   test('rider leaves and the front of the waitlist gets a pending request', () =>
     assertSucceeds(leaveAndMoveUp('bob', () => {})));
+  test('rider leaves and the last student on the waitlist moves up (fields removed)', () =>
+    assertSucceeds(leaveAndMoveUp('bob', (r) => { delete r.waitlist; delete r.waitlistIds; }, () => {}, [wl('carol', 'Carol', 6000)])));
+  test('rider leaves while an earlier moved-up request is still pending', () =>
+    assertSucceeds(leaveAndMoveUp('bob', (r) => {
+      delete r.waitlist; delete r.waitlistIds; r.pendingRequests = { erin: 'q1', carol: 'q9' };
+    }, () => {}, [wl('carol', 'Carol', 6000)], { erin: 'q1' })));
   test('leaving rider cannot move up someone other than the front of the line', () =>
     assertFails(leaveAndMoveUp('bob', (r) => {
       r.waitlist = [wl('carol', 'Carol', 6000)]; r.waitlistIds = ['carol']; r.pendingRequests = { dave: 'q9' };
@@ -392,9 +401,10 @@ describe('waitlist', () => {
     next.maxRiders = 3; next.capacityStatus = 'OPEN';
     delete next.waitlist; delete next.waitlistIds;
     next.pendingRequests = { carol: 'q9' };
-    const b = writeBatch(db('alice'));
-    b.set(doc(db('alice'), 'rides/r1'), next);
-    b.set(doc(db('alice'), 'joinRequests/q9'), {
+    const f = db('alice');
+    const b = writeBatch(f);
+    b.set(doc(f, 'rides/r1'), next);
+    b.set(doc(f, 'joinRequests/q9'), {
       rideId: 'r1', requesterId: 'carol', requesterName: 'Carol', organizerId: 'alice',
       message: 'Moved up from the waitlist.', createdAt: 6000, respondedAt: null, status: 'PENDING',
     });

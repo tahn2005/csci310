@@ -183,6 +183,7 @@ public class RideService {
                         + " riders, so the maximum can't be lower than that.");
                 throw AppException.validation(f);
             }
+            int seatsAdded = changes.getMaxRiders() - r.getMaxRiders();
             r.setTitle(changes.getTitle().trim());
             r.setDeparture(changes.getDeparture().withSecond(0).withNano(0));
             r.setMaxRiders(changes.getMaxRiders());
@@ -190,7 +191,7 @@ public class RideService {
             r.setNote(changes.getNote().trim());
             r.setActivityStatus(s);
             // Raising the maximum opens seats for the front of the waitlist.
-            JoinRequestService.promoteFromWaitlist(r, ctx, clock.now());
+            JoinRequestService.promoteFromWaitlist(r, ctx, clock.now(), Math.max(0, seatsAdded));
             r.updateCapacity();
             ctx.putRide(r);
             return r;
