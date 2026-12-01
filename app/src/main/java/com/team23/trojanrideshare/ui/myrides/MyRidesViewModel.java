@@ -22,6 +22,7 @@ public class MyRidesViewModel extends BaseViewModel {
     private final MutableLiveData<List<Ride>> joined = new MutableLiveData<>(new ArrayList<>());
     private final MutableLiveData<List<JoinRequest>> incoming = new MutableLiveData<>(new ArrayList<>());
     private final MutableLiveData<List<JoinRequest>> requests = new MutableLiveData<>(new ArrayList<>());
+    private final MutableLiveData<List<Ride>> waitlisted = new MutableLiveData<>(new ArrayList<>());
 
     public MyRidesViewModel(@NonNull Application app) {
         super(app);
@@ -45,6 +46,11 @@ public class MyRidesViewModel extends BaseViewModel {
         return requests;
     }
 
+    /** Upcoming rides whose waitlist I'm on (waitlist, new). */
+    public LiveData<List<Ride>> waitlisted() {
+        return waitlisted;
+    }
+
     public String uid() {
         return app().session.uid();
     }
@@ -63,6 +69,7 @@ public class MyRidesViewModel extends BaseViewModel {
         }));
         app().joins.getIncomingRequests(call(incoming::setValue));
         app().joins.getMyRequests(call(requests::setValue));
+        app().joins.getMyWaitlist(call(waitlisted::setValue));
     }
 
     public void accept(JoinRequest q) {

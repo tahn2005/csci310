@@ -5,6 +5,7 @@ import com.team23.trojanrideshare.domain.JoinRequest;
 import com.team23.trojanrideshare.domain.Ride;
 import com.team23.trojanrideshare.domain.RideMember;
 import com.team23.trojanrideshare.domain.User;
+import com.team23.trojanrideshare.domain.WaitlistEntry;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,6 +37,9 @@ public final class Copies {
         }
         c.setMembers(members);
         c.setPendingRequests(r.getPendingRequests());
+        List<WaitlistEntry> waitlist = new ArrayList<>();
+        for (WaitlistEntry e : r.getWaitlist()) waitlist.add(e.copy());
+        c.setWaitlist(waitlist);
         List<CostShare> shares = new ArrayList<>();
         for (CostShare s : r.getShares()) shares.add(s.copy());
         c.setShares(shares);

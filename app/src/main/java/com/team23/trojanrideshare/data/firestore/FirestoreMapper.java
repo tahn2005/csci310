@@ -12,6 +12,7 @@ import com.team23.trojanrideshare.domain.RequestStatus;
 import com.team23.trojanrideshare.domain.Ride;
 import com.team23.trojanrideshare.domain.RideMember;
 import com.team23.trojanrideshare.domain.User;
+import com.team23.trojanrideshare.domain.WaitlistEntry;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -26,7 +27,10 @@ import java.util.Map;
 /**
  * Converts between domain objects and document maps. Every document of a type is always
  * written with the same set of fields, so Security Rules can compare old and new versions
- * field by field. The on-device database stores the same document shape.
+ * field by field. The on-device database stores the same document shape. The one exception
+ * is a ride's waitlist ({@code waitlist} and {@code waitlistIds}), which is written only while
+ * someone is on it: rides stored before the waitlist existed don't have those fields, and
+ * writing them as empty would look like a change to the rules of every other ride update.
  */
 public final class FirestoreMapper {
 
@@ -156,6 +160,18 @@ public final class FirestoreMapper {
         m.put("members", members);
         m.put("memberIds", r.memberIds());
         m.put("pendingRequests", new HashMap<>(r.getPendingRequests()));
+        if (!r.getWaitlist().isEmpty()) {
+            List<Map<String, Object>> waitlist = new ArrayList<>();
+            for (WaitlistEntry e : r.getWaitlist()) {
+                Map<String, Object> wm = new HashMap<>();
+                wm.put("userId", e.getUserId());
+                wm.put("displayName", e.getDisplayName());
+                wm.put("joinedAt", millis(e.getJoinedAt()));
+                waitlist.add(wm);
+            }
+            m.put("waitlist", waitlist);
+            m.put("waitlistIds", r.waitlistIds());
+        }
 
         Map<String, Object> shares = new HashMap<>();
         int order = 0;
@@ -210,6 +226,14 @@ public final class FirestoreMapper {
             pending.put(e.getKey(), str(e.getValue()));
         }
         r.setPendingRequests(pending);
+
+        List<WaitlistEntry> waitlist = new ArrayList<>();
+        for (Object o : list(d.get("waitlist"))) {
+            Map<String, Object> wm = map(o);
+            waitlist.add(new WaitlistEntry(str(wm.get("userId")), str(wm.get("displayName")),
+                    instant(wm.get("joinedAt"))));
+        }
+        r.setWaitlist(waitlist);
 
         List<Map<String, Object>> rawShares = new ArrayList<>();
         for (Object o : map(d.get("shares")).values()) rawShares.add(map(o));

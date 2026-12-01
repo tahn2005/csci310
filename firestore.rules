@@ -108,13 +108,72 @@ service cloud.firestore {
                .affectedKeys().hasOnly([me()]);
       }
 
-      // FR-3.10.1: a rider removes only themself from the ride.
+      // Waitlist (new): the ride's waitlist ids, empty when the field isn't stored.
+      function waitlistBefore() {
+        return resource.data.get('waitlistIds', []);
+      }
+
+      function waitlistAfter() {
+        return request.resource.data.get('waitlistIds', []);
+      }
+
+      // Waitlist entries and ids always line up.
+      function waitlistConsistent() {
+        return request.resource.data.get('waitlist', []).size() == waitlistAfter().size();
+      }
+
+      // Waitlist (new): a student joins the end of a Full, active ride's waitlist, or leaves it.
+      // Joining needs the same eligibility as a join request, except the ride is Full.
+      function waitlistSelf() {
+        let before = waitlistBefore();
+        let after = waitlistAfter();
+        let wl = request.resource.data.get('waitlist', []);
+        return changedKeys().hasOnly(['waitlist', 'waitlistIds'])
+          && waitlistConsistent()
+          && ((!(me() in before)
+               && after == before.concat([me()])
+               && wl[wl.size() - 1].userId == me()
+               && validName(wl[wl.size() - 1].displayName)
+               && resource.data.activityStatus in ['ON_TIME', 'DELAYED']
+               && resource.data.memberIds.size() >= resource.data.maxRiders
+               && !(me() in resource.data.memberIds)
+               && !(me() in resource.data.pendingRequests))
+            || (me() in before
+               && !(me() in after)
+               && after.size() == before.size() - 1
+               && before.hasAll(after)));
+      }
+
+      // Waitlist (new): when a rider leaves, at most the student at the front of the waitlist
+      // moves up, from the waitlist into the pending requests; nothing else in them changes.
+      function waitlistPromotion() {
+        let before = waitlistBefore();
+        let after = waitlistAfter();
+        let moved = before.toSet().difference(after.toSet());
+        let pending = request.resource.data.pendingRequests.diff(resource.data.pendingRequests);
+        // The rest of the line keeps its order. (A list slice that starts at the list's
+        // size is an error in rules, so the last student moving up is checked separately.)
+        return waitlistConsistent()
+          && ((moved.size() == 0 && after == before)
+              || (moved.size() == 1
+                  && before[0] in moved
+                  && ((before.size() == 1 && after.size() == 0)
+                      || (before.size() > 1 && after == before[1:before.size()]))))
+          && pending.affectedKeys() == moved
+          && pending.addedKeys() == moved;
+      }
+
+      // FR-3.10.1: a rider removes only themself from the ride. The freed seat may move the
+      // front of the waitlist up (waitlistPromotion).
       function riderLeaving() {
-        return changedKeys().hasOnly(['members', 'memberIds', 'capacityStatus'])
-          && me() in resource.data.memberIds
+        return me() in resource.data.memberIds
           && !(me() in request.resource.data.memberIds)
           && request.resource.data.memberIds.size() == resource.data.memberIds.size() - 1
-          && resource.data.memberIds.hasAll(request.resource.data.memberIds);
+          && resource.data.memberIds.hasAll(request.resource.data.memberIds)
+          && changedKeys().hasOnly(['members', 'memberIds', 'capacityStatus',
+                                    'pendingRequests', 'waitlist', 'waitlistIds'])
+          && (!changedKeys().hasAny(['pendingRequests', 'waitlist', 'waitlistIds'])
+              || waitlistPromotion());
       }
 
       // FR-4.6: a rider marks only their own share Paid, without changing the amount.
@@ -141,10 +200,12 @@ service cloud.firestore {
         && request.resource.data.expectedCostCents > 0
         && request.resource.data.title is string
         && request.resource.data.title.size() > 0
-        && request.resource.data.pendingRequests.size() == 0;
+        && request.resource.data.pendingRequests.size() == 0
+        && request.resource.data.get('waitlistIds', []).size() == 0;
 
       allow update: if signedIn()
-        && (organizerUpdate() || requesterUpdate() || riderLeaving() || riderPaying() || selfRename());
+        && (organizerUpdate() || requesterUpdate() || riderLeaving() || riderPaying() || selfRename()
+            || waitlistSelf());
 
       allow delete: if false;
     }
@@ -157,12 +218,26 @@ service cloud.firestore {
       allow list: if signedIn()
         && (resource.data.requesterId == me() || resource.data.organizerId == me());
 
+      // Waitlist (new): a rider of the ride, in the same transaction that frees a seat, creates
+      // the request of a student who was on the waitlist and is moved into pendingRequests.
+      function movedUpFromWaitlist() {
+        let q = request.resource.data;
+        let before = rideDoc(q.rideId).data;
+        let after = getAfter(/databases/$(database)/documents/rides/$(q.rideId)).data;
+        return me() in before.memberIds
+          && q.requesterId in before.get('waitlistIds', [])
+          && !(q.requesterId in after.get('waitlistIds', []))
+          && after.pendingRequests.get(q.requesterId, '') == requestId
+          && q.organizerId == after.organizerId;
+      }
+
       allow create: if signedIn()
-        && request.resource.data.requesterId == me()
         && request.resource.data.status == 'PENDING'
         && request.resource.data.rideId is string
-        && request.resource.data.organizerId == rideDoc(request.resource.data.rideId).data.organizerId
-        && request.resource.data.message.size() <= 200;
+        && request.resource.data.message.size() <= 200
+        && ((request.resource.data.requesterId == me()
+             && request.resource.data.organizerId == rideDoc(request.resource.data.rideId).data.organizerId)
+          || movedUpFromWaitlist());
 
       // FR-3.8: only the ride's organizer answers; FR-3.10.2: a new organizer takes over.
       // FR-1.7: the requester may only update their own name after a nickname change.

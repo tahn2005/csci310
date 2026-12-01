@@ -81,6 +81,7 @@ public class CostSplitService {
             r.updateCapacity();
             ctx.putShares(shares);
             ctx.rejectPending();
+            r.getWaitlist().clear();
             ctx.putRide(r);
             return r;
         }, cb);

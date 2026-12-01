@@ -87,6 +87,13 @@ public class FirestoreRideRepository implements RideRepository {
     }
 
     @Override
+    public void getWaitlistedRides(String uid, Callback<List<Ride>> cb) {
+        db.collection(FirestorePaths.RIDES).whereArrayContains("waitlistIds", uid).get(Source.SERVER)
+                .addOnSuccessListener(qs -> cb.onSuccess(rides(qs)))
+                .addOnFailureListener(e -> cb.onError(FirestoreErrors.map(e)));
+    }
+
+    @Override
     public void getRidesByIds(List<String> rideIds, Callback<List<Ride>> cb) {
         List<String> ids = new ArrayList<>(new LinkedHashSet<>(rideIds));
         if (ids.isEmpty()) {

@@ -22,6 +22,9 @@ public interface RideRepository {
     /** Every ride in which {@code uid} is currently a rider (organizer or accepted). */
     void getRidesOf(String uid, Callback<List<Ride>> cb);
 
+    /** Every ride whose waitlist {@code uid} is on. */
+    void getWaitlistedRides(String uid, Callback<List<Ride>> cb);
+
     /** The rides with the given ids that still exist, in no particular order. */
     void getRidesByIds(List<String> rideIds, Callback<List<Ride>> cb);
 

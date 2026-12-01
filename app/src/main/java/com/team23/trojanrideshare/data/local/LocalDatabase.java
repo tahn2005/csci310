@@ -139,6 +139,17 @@ public class LocalDatabase implements UserRepository, RideRepository, JoinReques
     }
 
     @Override
+    public void getWaitlistedRides(String uid, Callback<List<Ride>> cb) {
+        store.run(s -> {
+            List<Ride> out = new ArrayList<>();
+            for (Ride r : rides(s.all(RIDES))) {
+                if (r.isOnWaitlist(uid)) out.add(r);
+            }
+            return out;
+        }, cb);
+    }
+
+    @Override
     public void getRidesByIds(List<String> rideIds, Callback<List<Ride>> cb) {
         List<String> ids = new ArrayList<>(new LinkedHashSet<>(rideIds));
         store.run(s -> {

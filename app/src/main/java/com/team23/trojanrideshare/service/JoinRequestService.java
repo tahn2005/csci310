@@ -2,6 +2,7 @@ package com.team23.trojanrideshare.service;
 
 import com.team23.trojanrideshare.data.JoinRequestRepository;
 import com.team23.trojanrideshare.data.RideRepository;
+import com.team23.trojanrideshare.data.RideTxContext;
 import com.team23.trojanrideshare.domain.ActivityStatus;
 import com.team23.trojanrideshare.domain.AppException;
 import com.team23.trojanrideshare.domain.Callback;
@@ -9,6 +10,7 @@ import com.team23.trojanrideshare.domain.JoinRequest;
 import com.team23.trojanrideshare.domain.RequestStatus;
 import com.team23.trojanrideshare.domain.Ride;
 import com.team23.trojanrideshare.domain.RideMember;
+import com.team23.trojanrideshare.domain.WaitlistEntry;
 import com.team23.trojanrideshare.domain.util.Clock;
 
 import java.time.Duration;
@@ -33,6 +35,11 @@ public class JoinRequestService {
     public static final String ALREADY_RIDER = "You're already in this ride.";
     public static final String ALREADY_PENDING = "You already have a pending request for this ride.";
     public static final String DEPARTED = "This ride has already departed.";
+    public static final String ALREADY_WAITLISTED = "You're already on the waitlist for this ride.";
+    public static final String NOT_FULL = "This ride has open seats. Request to join instead.";
+    public static final String NOT_ON_WAITLIST = "You're not on the waitlist for this ride.";
+    /** Message on the join request created when a waitlisted student is moved up. */
+    public static final String FROM_WAITLIST = "Moved up from the waitlist.";
 
     public static final String WITHDRAWN = "This request was withdrawn.";
     public static final String ANSWERED = "This request has already been answered.";
@@ -78,8 +85,24 @@ public class JoinRequestService {
         if (r.hasDeparted(now)) return DEPARTED;
         if (r.hasMember(uid)) return ALREADY_RIDER;
         if (r.hasPendingRequestFrom(uid)) return ALREADY_PENDING;
+        if (r.isOnWaitlist(uid)) return ALREADY_WAITLISTED;
         if (r.isFull()) return FULL;
         return null;
+    }
+
+    /** Why the signed-in user can't join the ride's waitlist, or null if they can. */
+    public String checkWaitlistEligibility(Ride r) {
+        return checkWaitlistEligibility(r, session.uid(), clock.now());
+    }
+
+    /**
+     * The waitlist is for students who could request to join if the ride weren't Full, so the
+     * same rules apply, except that the ride must be Full.
+     */
+    static String checkWaitlistEligibility(Ride r, String uid, LocalDateTime now) {
+        String reason = checkEligibility(r, uid, now);
+        if (reason == null) return NOT_FULL;
+        return FULL.equals(reason) ? null : reason;
     }
 
     /** FR-3.10 / FR-3.E7: why the signed-in user can't leave the ride, or null if they can. */
@@ -346,6 +369,91 @@ public class JoinRequestService {
         });
     }
 
+    // ------------------------------------------------------------------ waitlist
+
+    /** Adds the signed-in user to the end of a Full ride's waitlist. */
+    public void joinWaitlist(String rideId, Callback<Ride> cb) {
+        String uid = session.uid();
+        String name = session.displayName();
+        rides.runTransaction(rideId, ctx -> {
+            Ride r = ctx.getRide();
+            String reason = checkWaitlistEligibility(r, uid, clock.now());
+            if (reason != null) throw AppException.notAllowed(reason);
+            r.getWaitlist().add(new WaitlistEntry(uid, name, clock.instant()));
+            ctx.putRide(r);
+            return r;
+        }, cb);
+    }
+
+    /** Removes the signed-in user from the ride's waitlist (allowed at any time). */
+    public void leaveWaitlist(String rideId, Callback<Ride> cb) {
+        String uid = session.uid();
+        rides.runTransaction(rideId, ctx -> {
+            Ride r = ctx.getRide();
+            if (!r.removeFromWaitlist(uid)) throw AppException.conflict(NOT_ON_WAITLIST);
+            ctx.putRide(r);
+            return r;
+        }, cb);
+    }
+
+    /** Upcoming rides whose waitlist the signed-in user is on, soonest first. */
+    public void getMyWaitlist(Callback<List<Ride>> cb) {
+        rides.getWaitlistedRides(session.uid(), new Callback<List<Ride>>() {
+            @Override
+            public void onSuccess(List<Ride> list) {
+                LocalDateTime now = clock.now();
+                List<Ride> out = new ArrayList<>();
+                for (Ride r : list) {
+                    if (r.isActive() && !r.hasDeparted(now)) out.add(r);
+                }
+                out.sort(Comparator.comparing(Ride::getDeparture,
+                        Comparator.nullsLast(Comparator.naturalOrder())));
+                cb.onSuccess(out);
+            }
+
+            @Override
+            public void onError(AppException e) {
+                cb.onError(e);
+            }
+        });
+    }
+
+    /**
+     * When seats open on an active ride, moves the students at the front of the waitlist up:
+     * each gets a pending join request (dated when they joined the waitlist, so the organizer
+     * sees them in line order) and leaves the waitlist. Call after the ride's riders, seats
+     * and organizer are final, and after {@link RideTxContext#reassignPending}.
+     *
+     * <p>At most {@code seatsFreed} students move up: one per seat this change opened. Seats
+     * that were already open have been offered before (students moved up earlier may still be
+     * pending), and the Security Rules let a leaving rider move only one student up.
+     *
+     * @return the names of the students moved up, in order
+     */
+    static List<String> promoteFromWaitlist(Ride r, RideTxContext ctx, LocalDateTime now,
+                                            int seatsFreed) {
+        List<String> promoted = new ArrayList<>();
+        if (!r.isActive() || r.hasDeparted(now)) return promoted;
+        int seats = Math.min(seatsFreed, r.seatsLeft());
+        while (seats > 0 && !r.getWaitlist().isEmpty()) {
+            WaitlistEntry e = r.getWaitlist().remove(0);
+            JoinRequest q = new JoinRequest();
+            q.setRequestId(ctx.newRequestId());
+            q.setRideId(r.getRideId());
+            q.setRequesterId(e.getUserId());
+            q.setRequesterName(e.getDisplayName());
+            q.setOrganizerId(r.getOrganizerId());
+            q.setMessage(FROM_WAITLIST);
+            q.setCreatedAt(e.getJoinedAt());
+            q.setStatus(RequestStatus.PENDING);
+            r.getPendingRequests().put(e.getUserId(), q.getRequestId());
+            ctx.putRequest(q);
+            promoted.add(e.getDisplayName());
+            seats--;
+        }
+        return promoted;
+    }
+
     // ------------------------------------------------------------------ leaving
 
     /** The rider who would become organizer if the signed-in organizer left now. */
@@ -370,6 +478,7 @@ public class JoinRequestService {
                     // FR-3.10.3: the only rider leaves -> the ride is cancelled.
                     r.setActivityStatus(ActivityStatus.CANCELLED);
                     ctx.rejectPending();
+                    r.getWaitlist().clear();
                     outcome = new LeaveOutcome(true, null);
                 } else {
                     r.getMembers().remove(r.member(uid));
@@ -382,6 +491,8 @@ public class JoinRequestService {
                 r.getMembers().remove(r.member(uid));
                 outcome = new LeaveOutcome(false, null);
             }
+            // The freed seat goes to the front of the waitlist (as a pending request).
+            promoteFromWaitlist(r, ctx, clock.now(), 1);
             r.updateCapacity();
             ctx.putRide(r);
             return outcome;
