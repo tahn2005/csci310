@@ -71,7 +71,8 @@ service cloud.firestore {
           && after.expectedCostCents is int && after.expectedCostCents > 0
           && after.maxRiders is int && after.maxRiders >= 2 && after.maxRiders <= 6
           && after.maxRiders >= after.memberIds.size()
-          && (resource.data.activityStatus != 'COMPLETED' || !changedKeys().hasAny(['shares']));
+          && (resource.data.activityStatus != 'COMPLETED' || !changedKeys().hasAny(['shares']))
+          && organizerLineChange();
       }
 
       // Rider i is unchanged, or is me with only my display name changed.
@@ -102,69 +103,125 @@ service cloud.firestore {
       }
 
       // FR-3.6 / FR-3.9: a student adds or removes only their own pending request.
+      // A waitlisted student asks for a seat through waitlistToRequest instead.
       function requesterUpdate() {
         return changedKeys().hasOnly(['pendingRequests'])
           && request.resource.data.pendingRequests.diff(resource.data.pendingRequests)
-               .affectedKeys().hasOnly([me()]);
+               .affectedKeys().hasOnly([me()])
+          && !(me() in resource.data.get('waitlistIds', []));
       }
 
-      // Waitlist (new): the ride's waitlist ids, empty when the field isn't stored.
-      function waitlistBefore() {
+      // ---------------------------------------------------------------- waitlist (new)
+      // The line is stored twice: `waitlist` (entries, read by the app) and `waitlistIds`
+      // (their user ids, for queries). Rides start without it, and every write below moves
+      // both lists the same way, so they always line up and keep their order.
+      function wlBefore() {
+        return resource.data.get('waitlist', []);
+      }
+
+      function wlAfter() {
+        return request.resource.data.get('waitlist', []);
+      }
+
+      function idsBefore() {
         return resource.data.get('waitlistIds', []);
       }
 
-      function waitlistAfter() {
+      function idsAfter() {
         return request.resource.data.get('waitlistIds', []);
       }
 
-      // Waitlist entries and ids always line up.
-      function waitlistConsistent() {
-        return request.resource.data.get('waitlist', []).size() == waitlistAfter().size();
+      function pendingDiff() {
+        return request.resource.data.pendingRequests.diff(resource.data.pendingRequests);
       }
 
-      // Waitlist (new): a student joins the end of a Full, active ride's waitlist, or leaves it.
+      // The first n students left the line; everyone else is unchanged and in order.
+      // (A list slice that starts at the list's size is an error, hence the middle case.)
+      function lineDropsFront(n) {
+        return (n == 0 && wlAfter() == wlBefore() && idsAfter() == idsBefore())
+          || (n > 0 && n == wlBefore().size() && n == idsBefore().size()
+              && wlAfter().size() == 0 && idsAfter().size() == 0)
+          || (n > 0 && n < wlBefore().size() && n < idsBefore().size()
+              && wlAfter() == wlBefore()[n:wlBefore().size()]
+              && idsAfter() == idsBefore()[n:idsBefore().size()]);
+      }
+
+      // I joined the end of the line; nobody else's place or entry changed.
+      function lineAddsMe() {
+        let n = wlBefore().size();
+        return !(me() in idsBefore())
+          && idsAfter() == idsBefore().concat([me()])
+          && wlAfter().size() == n + 1
+          && (n == 0 || wlAfter()[0:n] == wlBefore())
+          && wlAfter()[n].keys().hasOnly(['userId', 'displayName', 'joinedAt'])
+          && wlAfter()[n].userId == me()
+          && validName(wlAfter()[n].displayName)
+          && wlAfter()[n].joinedAt is int;
+      }
+
+      // I left the line; everyone else is unchanged and keeps their order.
+      function lineRemovesMe() {
+        let removed = wlBefore().removeAll(wlAfter());
+        return me() in idsBefore()
+          && idsAfter() == idsBefore().removeAll([me()])
+          && wlAfter().size() == wlBefore().size() - 1
+          && removed.size() == 1
+          && removed[0].userId == me()
+          && wlBefore().removeAll(removed) == wlAfter();
+      }
+
+      // A student joins the end of a Full, active, upcoming ride's line, or leaves the line.
       // Joining needs the same eligibility as a join request, except the ride is Full.
       function waitlistSelf() {
-        let before = waitlistBefore();
-        let after = waitlistAfter();
-        let wl = request.resource.data.get('waitlist', []);
         return changedKeys().hasOnly(['waitlist', 'waitlistIds'])
-          && waitlistConsistent()
-          && ((!(me() in before)
-               && after == before.concat([me()])
-               && wl[wl.size() - 1].userId == me()
-               && validName(wl[wl.size() - 1].displayName)
+          && ((lineAddsMe()
                && resource.data.activityStatus in ['ON_TIME', 'DELAYED']
+               && resource.data.departureMillis > request.time.toMillis()
                && resource.data.memberIds.size() >= resource.data.maxRiders
                && !(me() in resource.data.memberIds)
                && !(me() in resource.data.pendingRequests))
-            || (me() in before
-               && !(me() in after)
-               && after.size() == before.size() - 1
-               && before.hasAll(after)));
+            || lineRemovesMe());
       }
 
-      // Waitlist (new): when a rider leaves, at most the student at the front of the waitlist
-      // moves up, from the waitlist into the pending requests; nothing else in them changes.
-      function waitlistPromotion() {
-        let before = waitlistBefore();
-        let after = waitlistAfter();
-        let moved = before.toSet().difference(after.toSet());
-        let pending = request.resource.data.pendingRequests.diff(resource.data.pendingRequests);
-        // The rest of the line keeps its order. (A list slice that starts at the list's
-        // size is an error in rules, so the last student moving up is checked separately.)
-        return waitlistConsistent()
-          && ((moved.size() == 0 && after == before)
-              || (moved.size() == 1
-                  && before[0] in moved
-                  && ((before.size() == 1 && after.size() == 0)
-                      || (before.size() > 1 && after == before[1:before.size()]))))
-          && pending.affectedKeys() == moved
-          && pending.addedKeys() == moved;
+      // A waitlisted student asks for a seat that is open now: they leave the line and add
+      // their own pending request in the same write.
+      function waitlistToRequest() {
+        return changedKeys().hasOnly(['pendingRequests', 'waitlist', 'waitlistIds'])
+          && pendingDiff().affectedKeys().hasOnly([me()])
+          && pendingDiff().addedKeys().hasOnly([me()])
+          && me() in request.resource.data.pendingRequests
+          && lineRemovesMe()
+          && resource.data.activityStatus in ['ON_TIME', 'DELAYED']
+          && resource.data.memberIds.size() < resource.data.maxRiders;
+      }
+
+      // A leaving rider's freed seat moves the front of the line up into pendingRequests,
+      // with its join request created in the same write; nothing else in either changes.
+      function riderPromotion() {
+        return (lineDropsFront(0) && pendingDiff().affectedKeys().size() == 0)
+          || (idsBefore().size() > 0
+              && lineDropsFront(1)
+              && pendingDiff().affectedKeys() == [idsBefore()[0]].toSet()
+              && pendingDiff().addedKeys() == [idsBefore()[0]].toSet()
+              && existsAfter(/databases/$(database)/documents/joinRequests/$(request.resource.data.pendingRequests[idsBefore()[0]])));
+      }
+
+      // The organizer changes the line only by moving its front up into pendingRequests
+      // (raising seats, leaving the ride) or by clearing it when the ride is cancelled or
+      // completed.
+      function organizerLineChange() {
+        let n = idsBefore().size() - idsAfter().size();
+        return !changedKeys().hasAny(['waitlist', 'waitlistIds'])
+          || (request.resource.data.activityStatus in ['CANCELLED', 'COMPLETED']
+              && wlAfter().size() == 0 && idsAfter().size() == 0)
+          || (n > 0
+              && lineDropsFront(n)
+              && pendingDiff().addedKeys() == idsBefore()[0:n].toSet()
+              && pendingDiff().affectedKeys() == idsBefore()[0:n].toSet());
       }
 
       // FR-3.10.1: a rider removes only themself from the ride. The freed seat may move the
-      // front of the waitlist up (waitlistPromotion).
+      // front of the waitlist up (riderPromotion).
       function riderLeaving() {
         return me() in resource.data.memberIds
           && !(me() in request.resource.data.memberIds)
@@ -173,7 +230,7 @@ service cloud.firestore {
           && changedKeys().hasOnly(['members', 'memberIds', 'capacityStatus',
                                     'pendingRequests', 'waitlist', 'waitlistIds'])
           && (!changedKeys().hasAny(['pendingRequests', 'waitlist', 'waitlistIds'])
-              || waitlistPromotion());
+              || riderPromotion());
       }
 
       // FR-4.6: a rider marks only their own share Paid, without changing the amount.
@@ -201,11 +258,11 @@ service cloud.firestore {
         && request.resource.data.title is string
         && request.resource.data.title.size() > 0
         && request.resource.data.pendingRequests.size() == 0
-        && request.resource.data.get('waitlistIds', []).size() == 0;
+        && !request.resource.data.keys().hasAny(['waitlist', 'waitlistIds']);
 
       allow update: if signedIn()
         && (organizerUpdate() || requesterUpdate() || riderLeaving() || riderPaying() || selfRename()
-            || waitlistSelf());
+            || waitlistSelf() || waitlistToRequest());
 
       allow delete: if false;
     }

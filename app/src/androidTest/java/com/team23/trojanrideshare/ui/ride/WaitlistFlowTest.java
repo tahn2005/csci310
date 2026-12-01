@@ -36,6 +36,7 @@ import org.junit.runner.RunWith;
 
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Black-box tests for the ride waitlist (Project 2.5). A Full ride offers Join Waitlist; when a
@@ -151,5 +152,33 @@ public class WaitlistFlowTest {
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click()); // "Leave Waitlist"
         waitFor(withId(R.id.joinWaitlist), matches(withEffectiveVisibility(VISIBLE)));
         onView(withId(R.id.waitlistSummary)).check(matches(withText("1 student is waiting for a seat.")));
+    }
+
+    /**
+     * If the student moved up is rejected, the seat stays open. The next student on the
+     * waitlist sees Request to Join and can ask for it, which takes them off the waitlist.
+     */
+    @Test
+    public void nextInLineCanRequestASeatThatIsAlreadyOpen() {
+        User casey = TestBackend.signUp(app, "Casey Diaz", CASEY, "1000000003");
+        TestBackend.<Ride>await(cb -> app.joins.joinWaitlist(ride.getRideId(), cb));
+        TestBackend.signUp(app, "Dana Evans", "dana.test@usc.edu", "1000000004");
+        TestBackend.<Ride>await(cb -> app.joins.joinWaitlist(ride.getRideId(), cb));
+        TestBackend.logIn(app, BAILEY);
+        TestBackend.<JoinRequestService.LeaveOutcome>await(cb -> app.joins.leaveRide(ride.getRideId(), cb));
+        TestBackend.logIn(app, ALEX);
+        List<JoinRequest> pending = TestBackend.await(cb -> app.joins.getPending(ride.getRideId(), cb));
+        assertEquals(casey.getUid(), pending.get(0).getRequesterId());
+        TestBackend.<Ride>await(cb -> app.joins.reject(pending.get(0), cb));
+
+        TestBackend.logIn(app, "dana.test@usc.edu");
+        openFromSearch();
+        onView(withId(R.id.capacityChip)).check(matches(withText("Open – 1 of 2 riders")));
+        onView(withId(R.id.leaveWaitlist)).check(matches(withEffectiveVisibility(VISIBLE)));
+        onView(withId(R.id.requestJoin)).perform(nestedScrollTo(), click());
+        onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click()); // "Send"
+        waitFor(withId(R.id.cancelRequest), matches(withEffectiveVisibility(VISIBLE)));
+        onView(withId(R.id.leaveWaitlist)).check(matches(withEffectiveVisibility(GONE)));
+        assertEquals(0, TestBackend.<Ride>await(cb -> app.rides.getRide(ride.getRideId(), cb)).waitlistCount());
     }
 }

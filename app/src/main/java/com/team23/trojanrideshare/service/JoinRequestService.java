@@ -85,7 +85,9 @@ public class JoinRequestService {
         if (r.hasDeparted(now)) return DEPARTED;
         if (r.hasMember(uid)) return ALREADY_RIDER;
         if (r.hasPendingRequestFrom(uid)) return ALREADY_PENDING;
-        if (r.isOnWaitlist(uid)) return ALREADY_WAITLISTED;
+        // Waitlist: while the ride is Full, a waitlisted student keeps their place in line;
+        // once a seat is open they may request it directly (sendRequest takes them off the line).
+        if (r.isOnWaitlist(uid) && r.isFull()) return ALREADY_WAITLISTED;
         if (r.isFull()) return FULL;
         return null;
     }
@@ -149,6 +151,7 @@ public class JoinRequestService {
             q.setCreatedAt(clock.instant());
             q.setStatus(RequestStatus.PENDING);
             r.getPendingRequests().put(uid, q.getRequestId());
+            r.removeFromWaitlist(uid); // asking for an open seat replaces the place in line
             ctx.putRide(r);
             ctx.putRequest(q);
             return q;
