@@ -124,6 +124,14 @@ public class InMemoryDatabase implements RideRepository, JoinRequestRepository, 
     }
 
     @Override
+    public void getWaitlistedRides(String uid, Callback<List<Ride>> cb) {
+        if (!checkOnline(cb)) return;
+        List<Ride> out = new ArrayList<>();
+        for (Ride r : rides.values()) if (r.isOnWaitlist(uid)) out.add(Copies.ride(r));
+        cb.onSuccess(out);
+    }
+
+    @Override
     public void getRidesByIds(List<String> rideIds, Callback<List<Ride>> cb) {
         if (!checkOnline(cb)) return;
         List<Ride> out = new ArrayList<>();

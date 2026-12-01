@@ -29,6 +29,22 @@ design and why. The Project 2.4 testing document describes every test case; see
 | `domain`, `domain.util` | Domain Model & Utilities |
 | `firestore.rules` | Cloud Firestore Security Rules |
 
+## Ride waitlist
+
+When a ride is Full, students who could otherwise request to join see **Join Waitlist** on
+Ride Details. The line is first come, first served and is stored on the ride document
+(`waitlist`, `waitlistIds`; written only while someone is on it).
+
+- When a seat opens (a rider leaves, or the organizer raises the maximum), the student at the
+  front of the line is moved into a **pending join request** in the same transaction. The
+  organizer accepts or rejects it as usual (FR-3.8).
+- Students can leave the waitlist at any time. Cancelling or completing a ride clears it.
+- The organizer sees the line in order; everyone else sees how many are waiting and their own
+  place. Waitlisted rides appear under **My Rides → Requests**.
+- Security Rules: a student may add or remove only themself (and joining requires the ride to be
+  Full and active). A leaving rider may move only the front of the line up, and only into
+  `pendingRequests`, with a matching join request.
+
 ## Running the app
 
 Open the project folder (the one containing this README) in Android Studio and run the `app`
@@ -128,6 +144,6 @@ only that one. Start the emulator before running the black-box tests.
 |---|---|---|
 | Accounts & profiles | `service/AccountServiceTest` | `ui/auth/SignUpAndLoginTest`, `ui/profile/ProfileAndSharingTest` |
 | Ride creation & management | `service/RideServiceTest` | `ui/ride/CreateRideFormTest`, `ui/ride/RideManagementTest` |
-| Ride search & requests to join | `service/RideSearchEngineTest`, `service/JoinRequestServiceTest` | `ui/search/RideSearchTest`, `ui/myrides/JoinRequestFlowTest` |
+| Ride search & requests to join | `service/RideSearchEngineTest`, `service/JoinRequestServiceTest`, `service/WaitlistTest` | `ui/search/RideSearchTest`, `ui/myrides/JoinRequestFlowTest` |
 | Cost splitting | `service/CostSplitServiceTest` | `ui/cost/CostSharingTest` |
 | Ride history & monthly summary | `service/RideHistoryServiceTest` | `ui/history/RideHistoryUiTest` |

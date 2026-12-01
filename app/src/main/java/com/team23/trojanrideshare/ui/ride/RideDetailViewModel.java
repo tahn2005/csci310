@@ -84,6 +84,10 @@ public class RideDetailViewModel extends BaseViewModel {
         return app().joins.checkEligibility(r);
     }
 
+    public String waitlistBlock(Ride r) {
+        return app().joins.checkWaitlistEligibility(r);
+    }
+
     public String leaveBlock(Ride r) {
         return app().joins.leaveBlockReason(r);
     }
@@ -110,6 +114,22 @@ public class RideDetailViewModel extends BaseViewModel {
             error.setValue(new Event<>(e));
             reload();
         }));
+    }
+
+    public void joinWaitlist() {
+        app().joins.joinWaitlist(rideId, call(r -> {
+            int pos = r.waitlistPosition(uid());
+            say("You're on the waitlist (#" + pos + "). If a seat opens, you'll be moved up "
+                    + "to a pending request.");
+            reload();
+        }, this::failAndReload));
+    }
+
+    public void leaveWaitlist() {
+        app().joins.leaveWaitlist(rideId, call(r -> {
+            say("You left the waitlist.");
+            reload();
+        }, this::failAndReload));
     }
 
     public void cancelRequest() {

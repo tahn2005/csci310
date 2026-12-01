@@ -27,6 +27,7 @@ import com.team23.trojanrideshare.domain.NonPaymentFlag;
 import com.team23.trojanrideshare.domain.Place;
 import com.team23.trojanrideshare.domain.Ride;
 import com.team23.trojanrideshare.domain.RideMember;
+import com.team23.trojanrideshare.domain.WaitlistEntry;
 import com.team23.trojanrideshare.domain.util.Money;
 import com.team23.trojanrideshare.service.CustomSplit;
 import com.team23.trojanrideshare.service.JoinRequestService;
@@ -119,6 +120,7 @@ public class RideDetailFragment extends BaseFragment {
         b.note.setText("Note: " + r.getNote());
 
         showRiders(r);
+        showWaitlist(r);
         showActions(r);
         showShares(r);
     }
@@ -147,6 +149,37 @@ public class RideDetailFragment extends BaseFragment {
         }
     }
 
+    /** Waitlist (new): the count for everyone; names, in line order, for the organizer. */
+    private void showWaitlist(Ride r) {
+        String me = vm.uid();
+        int n = r.waitlistCount();
+        boolean show = r.isActive() && n > 0;
+        b.waitlistSection.setVisibility(show ? View.VISIBLE : View.GONE);
+        b.waitlistList.removeAllViews();
+        if (!show) return;
+        b.waitlistHeader.setText("Waitlist (" + n + ")");
+        if (r.isOrganizer(me)) {
+            b.waitlistSummary.setText("When a seat opens, the first student in line gets a pending "
+                    + "request you can accept or reject.");
+            List<WaitlistEntry> line = r.getWaitlist();
+            for (int i = 0; i < line.size(); i++) {
+                WaitlistEntry e = line.get(i);
+                ItemMemberBinding row = ItemMemberBinding.inflate(getLayoutInflater(), b.waitlistList, false);
+                row.avatar.setText(UiFormat.initials(e.getDisplayName()));
+                row.name.setText("#" + (i + 1) + "  " + e.getDisplayName());
+                row.subtitle.setVisibility(View.VISIBLE);
+                row.subtitle.setText("Joined the waitlist " + UiFormat.stamp(e.getJoinedAt()));
+                row.row.setOnClickListener(v -> push(ProfileFragment.forUser(e.getUserId())));
+                b.waitlistList.addView(row.getRoot());
+            }
+        } else {
+            String text = n + (n == 1 ? " student is" : " students are") + " waiting for a seat.";
+            int pos = r.waitlistPosition(me);
+            if (pos > 0) text += " You're #" + pos + ".";
+            b.waitlistSummary.setText(text);
+        }
+    }
+
     // ------------------------------------------------------------------ actions
 
     private void showActions(Ride r) {
@@ -154,17 +187,35 @@ public class RideDetailFragment extends BaseFragment {
         boolean organizer = r.isOrganizer(me);
         boolean member = r.hasMember(me);
         boolean pendingMine = r.hasPendingRequestFrom(me);
+        boolean waitlisted = r.isOnWaitlist(me);
         String reason = null;
 
-        hide(b.requestJoin, b.cancelRequest, b.markCompleted, b.editDeparture, b.leaveRide, b.cancelRide);
+        hide(b.requestJoin, b.joinWaitlist, b.leaveWaitlist, b.cancelRequest, b.markCompleted,
+                b.editDeparture, b.leaveRide, b.cancelRide);
 
-        if (!member && !pendingMine) {
-            // FR-3.5 / FR-3.E3: show the button, disabled with the reason when not eligible.
+        if (!member && !pendingMine && !waitlisted) {
             String block = vm.joinBlock(r);
-            b.requestJoin.setVisibility(View.VISIBLE);
-            b.requestJoin.setEnabled(block == null);
-            b.requestJoin.setOnClickListener(v -> askToJoin());
-            reason = block;
+            if (JoinRequestService.FULL.equals(block) && vm.waitlistBlock(r) == null) {
+                // Waitlist (new): a Full ride offers the waitlist instead of a disabled button.
+                b.joinWaitlist.setVisibility(View.VISIBLE);
+                b.joinWaitlist.setOnClickListener(v -> confirm("Join the waitlist?",
+                        waitlistPitch(r), "Join Waitlist", vm::joinWaitlist));
+                reason = "This ride is full. " + waitlistPitch(r);
+            } else {
+                // FR-3.5 / FR-3.E3: show the button, disabled with the reason when not eligible.
+                b.requestJoin.setVisibility(View.VISIBLE);
+                b.requestJoin.setEnabled(block == null);
+                b.requestJoin.setOnClickListener(v -> askToJoin());
+                reason = block;
+            }
+        }
+        if (waitlisted && r.isActive()) {
+            b.leaveWaitlist.setVisibility(View.VISIBLE);
+            b.leaveWaitlist.setOnClickListener(v -> confirm("Leave the waitlist?",
+                    "You'll lose your place in line.", "Leave Waitlist", vm::leaveWaitlist));
+            reason = "You're #" + r.waitlistPosition(me) + " of " + r.waitlistCount()
+                    + " on the waitlist. If a seat opens and you're first in line, you'll get a "
+                    + "pending request the organizer can accept.";
         }
         if (pendingMine) {
             b.cancelRequest.setVisibility(View.VISIBLE);
@@ -186,7 +237,7 @@ public class RideDetailFragment extends BaseFragment {
             b.editDeparture.setOnClickListener(v -> editRide(r));
             b.cancelRide.setVisibility(View.VISIBLE);
             b.cancelRide.setOnClickListener(v -> confirm("Cancel this ride?",
-                    "Riders will see it as Cancelled and pending requests will be rejected. This can't be undone.",
+                    "Riders will see it as Cancelled, pending requests will be rejected and the waitlist will be cleared. This can't be undone.",
                     "Cancel Ride", vm::cancelRide));
         }
         if (member && r.isActive()) {
@@ -204,6 +255,13 @@ public class RideDetailFragment extends BaseFragment {
         }
         b.reason.setVisibility(reason == null ? View.GONE : View.VISIBLE);
         b.reason.setText(reason);
+    }
+
+    private static String waitlistPitch(Ride r) {
+        int ahead = r.waitlistCount();
+        return "Join the waitlist and, if a seat opens, you'll be moved up to a pending request "
+                + "in the order you joined."
+                + (ahead == 0 ? "" : " " + ahead + (ahead == 1 ? " student is" : " students are") + " ahead of you.");
     }
 
     private static void hide(View... views) {
@@ -228,7 +286,9 @@ public class RideDetailFragment extends BaseFragment {
                     ? "You're the only rider, so leaving will cancel this ride."
                     : next.getDisplayName() + " (the most recently accepted rider) will become the organizer.";
         } else {
-            msg = "Your seat will open up for other students.";
+            msg = r.waitlistCount() > 0
+                    ? "Your seat will go to the first student on the waitlist as a pending request."
+                    : "Your seat will open up for other students.";
         }
         confirm("Leave this ride?", msg, "Leave Ride", vm::leave);
     }

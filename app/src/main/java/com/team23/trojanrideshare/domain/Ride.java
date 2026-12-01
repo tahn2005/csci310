@@ -30,6 +30,8 @@ public class Ride {
     private List<RideMember> members = new ArrayList<>();
     /** Pending join requests: requester's user id -> request id. A user has at most one. */
     private Map<String, String> pendingRequests = new LinkedHashMap<>();
+    /** Students waiting for a seat while the ride is Full, first in line first. */
+    private List<WaitlistEntry> waitlist = new ArrayList<>();
     /** Cost shares once the ride is Completed, keyed by user id, in rider order. */
     private Map<String, CostShare> shares = new LinkedHashMap<>();
     private String splitMethod;
@@ -121,6 +123,39 @@ public class Ride {
 
     public int pendingCount() {
         return pendingRequests.size();
+    }
+
+    // ---------------------------------------------------------------- waitlist
+
+    public boolean isOnWaitlist(String uid) {
+        return waitlistPosition(uid) > 0;
+    }
+
+    /** 1 for the front of the line, 0 if {@code uid} isn't on the waitlist. */
+    public int waitlistPosition(String uid) {
+        if (uid == null) return 0;
+        for (int i = 0; i < waitlist.size(); i++) {
+            if (uid.equals(waitlist.get(i).getUserId())) return i + 1;
+        }
+        return 0;
+    }
+
+    public int waitlistCount() {
+        return waitlist.size();
+    }
+
+    public List<String> waitlistIds() {
+        List<String> ids = new ArrayList<>();
+        for (WaitlistEntry e : waitlist) ids.add(e.getUserId());
+        return ids;
+    }
+
+    /** Removes {@code uid} from the waitlist; true if they were on it. */
+    public boolean removeFromWaitlist(String uid) {
+        int pos = waitlistPosition(uid);
+        if (pos == 0) return false;
+        waitlist.remove(pos - 1);
+        return true;
     }
 
     /**
@@ -278,6 +313,14 @@ public class Ride {
     public void setPendingRequests(Map<String, String> pendingRequests) {
         this.pendingRequests = pendingRequests == null
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(pendingRequests);
+    }
+
+    public List<WaitlistEntry> getWaitlist() {
+        return waitlist;
+    }
+
+    public void setWaitlist(List<WaitlistEntry> waitlist) {
+        this.waitlist = waitlist == null ? new ArrayList<>() : new ArrayList<>(waitlist);
     }
 
     public Map<String, CostShare> getShareMap() {

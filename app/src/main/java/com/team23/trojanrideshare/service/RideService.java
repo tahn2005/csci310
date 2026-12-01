@@ -189,6 +189,8 @@ public class RideService {
             r.setExpectedCostCents(changes.getExpectedCostCents());
             r.setNote(changes.getNote().trim());
             r.setActivityStatus(s);
+            // Raising the maximum opens seats for the front of the waitlist.
+            JoinRequestService.promoteFromWaitlist(r, ctx, clock.now());
             r.updateCapacity();
             ctx.putRide(r);
             return r;
@@ -205,6 +207,7 @@ public class RideService {
             r.setActivityStatus(ActivityStatus.CANCELLED);
             r.updateCapacity();
             ctx.rejectPending();
+            r.getWaitlist().clear();
             ctx.putRide(r);
             return r;
         }, cb);

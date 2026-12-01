@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import {
   assertFails, assertSucceeds, initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 
 let env;
 
@@ -284,6 +284,127 @@ describe('join requests', () => {
     await seed('joinRequests/q1', request());
     await assertSucceeds(deleteDoc(doc(db('dave'), 'joinRequests/q1')));
   });
+});
+
+// ------------------------------------------------------------------ waitlist (new)
+describe('waitlist', () => {
+  const wl = (uid, name, t) => ({ userId: uid, displayName: name, joinedAt: t });
+  /** Full 2-seat ride (alice + bob), with an optional waitlist as FirestoreMapper writes it. */
+  const fullRide = (waiting = []) => {
+    const r = ride({ maxRiders: 2, capacityStatus: 'FULL' });
+    if (waiting.length) {
+      r.waitlist = waiting;
+      r.waitlistIds = waiting.map((e) => e.userId);
+    }
+    return r;
+  };
+  const addMe = (uid) => (r) => {
+    r.waitlist = [...(r.waitlist ?? []), wl(uid, uid, 7000)];
+    r.waitlistIds = r.waitlist.map((e) => e.userId);
+  };
+  const removeMe = (uid) => (r) => {
+    r.waitlist = r.waitlist.filter((e) => e.userId !== uid);
+    r.waitlistIds = r.waitlist.map((e) => e.userId);
+    if (r.waitlist.length === 0) { delete r.waitlist; delete r.waitlistIds; }
+  };
+
+  test('student joins the waitlist of a Full ride (first, field not stored yet)', () =>
+    assertSucceeds(rewrite('carol', fullRide(), addMe('carol'))));
+  test('student joins the end of an existing waitlist', () =>
+    assertSucceeds(rewrite('dave', fullRide([wl('carol', 'Carol', 6000)]), addMe('dave'))));
+  test('cannot join the waitlist of an Open ride', () =>
+    assertFails(rewrite('carol', ride(), addMe('carol'))));
+  test('cannot join the waitlist of a Cancelled ride', () =>
+    assertFails(rewrite('carol',
+      { ...fullRide(), activityStatus: 'CANCELLED', capacityStatus: 'NOT_APPLICABLE' }, addMe('carol'))));
+  test('a rider cannot join the waitlist', () =>
+    assertFails(rewrite('bob', fullRide(), addMe('bob'))));
+  test('cannot join twice', () =>
+    assertFails(rewrite('carol', fullRide([wl('carol', 'Carol', 6000)]), addMe('carol'))));
+  test('cannot cut in line', () =>
+    assertFails(rewrite('dave', fullRide([wl('carol', 'Carol', 6000)]), (r) => {
+      r.waitlist = [wl('dave', 'dave', 7000), ...r.waitlist];
+      r.waitlistIds = r.waitlist.map((e) => e.userId);
+    })));
+  test('cannot add someone else', () =>
+    assertFails(rewrite('carol', fullRide(), addMe('dave'))));
+  test('cannot change anything else while joining', () =>
+    assertFails(rewrite('carol', fullRide(), (r) => { addMe('carol')(r); r.maxRiders = 3; })));
+  test('student leaves the waitlist (last one, fields removed)', () =>
+    assertSucceeds(rewrite('carol', fullRide([wl('carol', 'Carol', 6000)]), removeMe('carol'))));
+  test('student leaves from the middle of the line', () =>
+    assertSucceeds(rewrite('dave', fullRide([wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000), wl('erin', 'Erin', 8000)]),
+      removeMe('dave'))));
+  test('cannot remove someone else from the waitlist', () =>
+    assertFails(rewrite('dave', fullRide([wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000)]), removeMe('carol'))));
+
+  /** Bob leaves; carol (front of line) moves into pendingRequests with request q9, in one batch. */
+  async function leaveAndMoveUp(uid, mutateRide, mutateRequest = () => {}) {
+    const before = fullRide([wl('carol', 'Carol', 6000), wl('dave', 'Dave', 7000)]);
+    await seed('rides/r1', before);
+    const next = clone(before);
+    next.members = next.members.filter((m) => m.userId !== 'bob');
+    next.memberIds = next.members.map((m) => m.userId);
+    next.capacityStatus = 'OPEN';
+    next.waitlist = [wl('dave', 'Dave', 7000)];
+    next.waitlistIds = ['dave'];
+    next.pendingRequests = { carol: 'q9' };
+    mutateRide(next);
+    const q = {
+      rideId: 'r1', requesterId: 'carol', requesterName: 'Carol', organizerId: 'alice',
+      message: 'Moved up from the waitlist.', createdAt: 6000, respondedAt: null, status: 'PENDING',
+    };
+    mutateRequest(q);
+    const b = writeBatch(db(uid));
+    b.set(doc(db(uid), 'rides/r1'), next);
+    b.set(doc(db(uid), 'joinRequests/q9'), q);
+    return b.commit();
+  }
+
+  test('rider leaves and the front of the waitlist gets a pending request', () =>
+    assertSucceeds(leaveAndMoveUp('bob', () => {})));
+  test('leaving rider cannot move up someone other than the front of the line', () =>
+    assertFails(leaveAndMoveUp('bob', (r) => {
+      r.waitlist = [wl('carol', 'Carol', 6000)]; r.waitlistIds = ['carol']; r.pendingRequests = { dave: 'q9' };
+    }, (q) => { q.requesterId = 'dave'; q.requesterName = 'Dave'; })));
+  test('leaving rider cannot move up two students for one seat', () =>
+    assertFails(leaveAndMoveUp('bob', (r) => {
+      delete r.waitlist; delete r.waitlistIds; r.pendingRequests = { carol: 'q9', dave: 'q10' };
+    })));
+  test('leaving rider cannot drop a student from the waitlist without a request', () =>
+    assertFails(rewrite('bob', fullRide([wl('carol', 'Carol', 6000)]), (r) => {
+      r.members = r.members.filter((m) => m.userId !== 'bob');
+      r.memberIds = r.members.map((m) => m.userId);
+      r.capacityStatus = 'OPEN';
+      delete r.waitlist; delete r.waitlistIds;
+    })));
+  test('a stranger cannot create a request for a waitlisted student', async () => {
+    await seed('rides/r1', fullRide([wl('carol', 'Carol', 6000)]));
+    await assertFails(setDoc(doc(db('erin'), 'joinRequests/q9'), {
+      rideId: 'r1', requesterId: 'carol', requesterName: 'Carol', organizerId: 'alice',
+      message: '', createdAt: 6000, respondedAt: null, status: 'PENDING',
+    }));
+  });
+  test('organizer raises seats and moves the front of the line up', async () => {
+    const before = fullRide([wl('carol', 'Carol', 6000)]);
+    await seed('rides/r1', before);
+    const next = clone(before);
+    next.maxRiders = 3; next.capacityStatus = 'OPEN';
+    delete next.waitlist; delete next.waitlistIds;
+    next.pendingRequests = { carol: 'q9' };
+    const b = writeBatch(db('alice'));
+    b.set(doc(db('alice'), 'rides/r1'), next);
+    b.set(doc(db('alice'), 'joinRequests/q9'), {
+      rideId: 'r1', requesterId: 'carol', requesterName: 'Carol', organizerId: 'alice',
+      message: 'Moved up from the waitlist.', createdAt: 6000, respondedAt: null, status: 'PENDING',
+    });
+    await assertSucceeds(b.commit());
+  });
+  test('a new ride cannot start with a waitlist', () =>
+    assertFails(setDoc(doc(db('alice'), 'rides/r1'), {
+      ...ride({ members: [member('alice', 'Alice', 1000)] }),
+      waitlist: [wl('carol', 'Carol', 6000)], waitlistIds: ['carol'],
+    })));
 });
 
 // ------------------------------------------------------------------ users

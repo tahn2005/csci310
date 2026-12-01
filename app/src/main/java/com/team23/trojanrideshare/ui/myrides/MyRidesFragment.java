@@ -65,6 +65,7 @@ public class MyRidesFragment extends BaseFragment {
         vm.joined().observe(getViewLifecycleOwner(), x -> render());
         vm.incoming().observe(getViewLifecycleOwner(), x -> render());
         vm.requests().observe(getViewLifecycleOwner(), x -> render());
+        vm.waitlisted().observe(getViewLifecycleOwner(), x -> render());
         vm.busy().observe(getViewLifecycleOwner(), busy -> {
             if (!Boolean.TRUE.equals(busy)) b.refresh.setRefreshing(false);
         });
@@ -104,7 +105,14 @@ public class MyRidesFragment extends BaseFragment {
             rows.addAll(nonNull(vm.joined().getValue()));
             empty = "You haven't joined any upcoming rides. Find one on the Search tab.";
         } else if (tab == TAB_REQUESTS) {
-            rows.addAll(nonNull(vm.requests().getValue()));
+            List<Ride> waitlisted = nonNull(vm.waitlisted().getValue());
+            List<JoinRequest> sent = nonNull(vm.requests().getValue());
+            if (!waitlisted.isEmpty()) {
+                rows.add("On the waitlist (" + waitlisted.size() + ")");
+                rows.addAll(waitlisted);
+                if (!sent.isEmpty()) rows.add("My requests (" + sent.size() + ")");
+            }
+            rows.addAll(sent);
             empty = "You haven't sent any join requests yet.";
         } else {
             List<JoinRequest> incoming = nonNull(vm.incoming().getValue());
@@ -179,6 +187,10 @@ public class MyRidesFragment extends BaseFragment {
                 RideViews.bind(h.ride, r);
                 if (r.pendingCount() > 0 && r.isOrganizer(vm.uid())) {
                     RideViews.tag(h.ride, r.pendingCount() + " pending", true);
+                }
+                int place = r.waitlistPosition(vm.uid());
+                if (place > 0) {
+                    RideViews.tag(h.ride, "#" + place + " on waitlist", false);
                 }
                 if (r.hasDeparted(app().clock.now())) {
                     RideViews.extra(h.ride, r.isOrganizer(vm.uid())
